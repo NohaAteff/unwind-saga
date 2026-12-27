@@ -1,0 +1,26 @@
+server:
+  port: 8080
+
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5434/unwind
+    username: unwind
+    password: unwind
+
+  flyway:
+    enabled: true
+    default-schema: public
+    schemas: public
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: saga
+
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: admin
+    password: admin
