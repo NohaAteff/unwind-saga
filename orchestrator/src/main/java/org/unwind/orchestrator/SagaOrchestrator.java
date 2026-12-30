@@ -158,10 +158,9 @@ public class SagaOrchestrator {
         sagas.save(saga);
         ws.broadcast(saga);
 
-        rabbit.convertAndSend(
-                Messaging.EXCHANGE,
-                Messaging.RK_DEBIT,
-                new DebitCommand(sagaId, from, amount, failStep));
+        publishCommand(Messaging.RK_DEBIT,
+                new DebitCommand(sagaId, from, amount, failStep),
+                sagaId, "DEBIT");
 
         return sagaId;
     }
@@ -231,14 +230,13 @@ public class SagaOrchestrator {
         saga.setState(SagaState.DEBITED);
         saga.setDetail("Debit successful");
 
-        rabbit.convertAndSend(
-                Messaging.EXCHANGE,
-                Messaging.RK_CREDIT,
+        publishCommand(Messaging.RK_CREDIT,
                 new CreditCommand(
                         saga.getId(),
                         saga.getToAccount(),
                         saga.getAmount(),
-                        saga.getFailStep()));
+                        saga.getFailStep()),
+                saga.getId(), "CREDIT");
     }
 
     private void handleCreditResult(
@@ -258,15 +256,14 @@ public class SagaOrchestrator {
         saga.setState(SagaState.CREDITED);
         saga.setDetail("Credit successful");
 
-        rabbit.convertAndSend(
-                Messaging.EXCHANGE,
-                Messaging.RK_LEDGER,
+        publishCommand(Messaging.RK_LEDGER,
                 new RecordLedgerCommand(
                         saga.getId(),
                         saga.getFromAccount(),
                         saga.getToAccount(),
                         saga.getAmount(),
-                        saga.getFailStep()));
+                        saga.getFailStep()),
+                saga.getId(), "LEDGER");
     }
 
     private void handleLedgerResult(
@@ -279,13 +276,12 @@ public class SagaOrchestrator {
                     "Ledger failed: " + result.detail()
                     + ". Reversing recipient credit.");
 
-            rabbit.convertAndSend(
-                    Messaging.EXCHANGE,
-                    Messaging.RK_REVERSE_CREDIT,
+            publishCommand(Messaging.RK_REVERSE_CREDIT,
                     new ReverseCreditCommand(
                             saga.getId(),
                             saga.getToAccount(),
-                            saga.getAmount()));
+                            saga.getAmount()),
+                    saga.getId(), "REVERSE_CREDIT");
             return;
         }
 
@@ -331,13 +327,34 @@ public class SagaOrchestrator {
                 + " | Sender refund successful. Compensation complete.");
     }
 
+    private void publishCommand(String routingKey, Object command, String sagaId, String step) {
+        rabbit.convertAndSend(Messaging.EXCHANGE, routingKey, command);
+
+        boolean ledgerCommand = Messaging.RK_LEDGER.equals(routingKey);
+        emitEvent(new org.unwind.common.event.ExecutionEvent(
+                sagaId, "COMMAND_PUBLISHED", "Orchestrator",
+                ledgerCommand ? "Ledger Service" : "Account Service",
+                ledgerCommand ? Messaging.Q_LEDGER : Messaging.Q_ACCOUNT,
+                step, "SENT", "Command published to RabbitMQ",
+                null, null, null, null, null, null,
+                java.time.Instant.now().toString()));
+    }
+
+    private void emitEvent(org.unwind.common.event.ExecutionEvent event) {
+        try {
+            rabbit.convertAndSend(
+                    Messaging.EXCHANGE, Messaging.RK_EXECUTION_EVENT, event);
+        } catch (Exception ex) {
+            System.err.println("Could not publish execution event: " + ex.getMessage());
+        }
+    }
+
     private void sendRefund(SagaInstance saga) {
-        rabbit.convertAndSend(
-                Messaging.EXCHANGE,
-                Messaging.RK_REFUND,
+        publishCommand(Messaging.RK_REFUND,
                 new RefundCommand(
                         saga.getId(),
                         saga.getFromAccount(),
-                        saga.getAmount()));
+                        saga.getAmount()),
+                saga.getId(), "REFUND");
     }
 }

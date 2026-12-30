@@ -10,13 +10,18 @@ import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
 public class WebSocketConfig implements WebSocketConfigurer {
 
     private final SagaWebSocketHandler handler;
+    private final ExecutionEventWebSocketHandler eventHandler;
 
-    public WebSocketConfig(SagaWebSocketHandler handler) {
+    public WebSocketConfig(
+            SagaWebSocketHandler handler,
+            ExecutionEventWebSocketHandler eventHandler) {
         this.handler = handler;
+        this.eventHandler = eventHandler;
     }
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(handler, "/ws/sagas").setAllowedOrigins("*");
+        registry.addHandler(eventHandler, "/ws/events").setAllowedOrigins("*");
     }
 }

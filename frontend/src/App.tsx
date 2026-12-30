@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { SagaView } from "./types";
+import type { ExecutionEvent, SagaView } from "./types";
 
 const HOST = window.location.hostname;
 const API = `http://${HOST}:8080`;
 const WS = `ws://${HOST}:8080/ws/sagas`;
+const WS_EVENTS = `ws://${HOST}:8080/ws/events`;
 
-type View = "overview" | "explorer" | "inspector";
+type View = "overview" | "explorer" | "inspector" | "live";
 type StepStatus = "success" | "active" | "failed" | "compensation" | "pending";
 
 const STATE_META: Record<string, { label: string; color: string }> = {
@@ -121,6 +122,51 @@ function App() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const wsRef = useRef<WebSocket | null>(null);
+  const [executionEvents, setExecutionEvents] = useState<ExecutionEvent[]>([]);
+  const [eventsConnected, setEventsConnected] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function connectEvents() {
+      if (!alive) return;
+      socket = new WebSocket(WS_EVENTS);
+
+      socket.onopen = () => {
+        if (alive) setEventsConnected(true);
+      };
+
+      socket.onmessage = (message) => {
+        try {
+          const event = JSON.parse(message.data) as ExecutionEvent;
+          if (!event?.sagaId || !event?.eventType) return;
+          setExecutionEvents(previous => [...previous, event].slice(-200));
+        } catch {
+          console.error("Invalid execution event received.");
+        }
+      };
+
+      socket.onclose = () => {
+        if (!alive) return;
+        setEventsConnected(false);
+        reconnectTimer = setTimeout(connectEvents, 1500);
+      };
+
+      socket.onerror = () => {
+        if (alive) setEventsConnected(false);
+      };
+    }
+
+    connectEvents();
+
+    return () => {
+      alive = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      socket?.close();
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -299,6 +345,9 @@ function App() {
           <button className={`view-tab ${view === "inspector" ? "active" : ""}`} onClick={() => setView("inspector")}>
             Transaction inspector
           </button>
+          <button className={`view-tab ${view === "live" ? "active" : ""}`} onClick={() => setView("live")}>
+            Live Execution
+          </button>
         </nav>
 
         {error && (
@@ -349,6 +398,14 @@ function App() {
           />
         )}
 
+        {view === "live" && (
+          <LiveExecution
+            events={executionEvents}
+            connected={eventsConnected}
+            selectedId={selectedId}
+          />
+        )}
+
         <footer className="app-footer">
           <span>ORCHESTRATION-BASED SAGA PATTERN</span>
           <span>SPRING BOOT · RABBITMQ · POSTGRESQL · REACT</span>
@@ -358,6 +415,140 @@ function App() {
   );
 }
 
+function LiveExecution(props: {
+  events: ExecutionEvent[];
+  connected: boolean;
+  selectedId: string | null;
+}) {
+  const events = props.events.filter(
+    event => !props.selectedId || event.sagaId === props.selectedId
+  );
+  const latest = events.length ? events[events.length - 1] : null;
+
+  const nodes = [
+    { name: "Client", detail: "Transfer request" },
+    { name: "Orchestrator", detail: "Saga coordination" },
+    { name: "RabbitMQ", detail: "Command and reply queues" },
+    { name: "Account Service", detail: "Debit / credit / compensation" },
+    { name: "Ledger Service", detail: "Ledger persistence" },
+    { name: "PostgreSQL", detail: "Durable records" },
+  ];
+
+  const statusColor = (status: string) => {
+    if (status === "FAILED") return "var(--color-rose)";
+    if (status === "SUCCESS" || status === "SENT") return "var(--color-teal)";
+    return "var(--color-amber)";
+  };
+
+  return (
+    <div className="space-y-5">
+      <section className="panel" style={{ padding: 18 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <div className="eyebrow">Distributed system / live telemetry</div>
+            <h2 className="font-semibold mt-1">Live execution flow</h2>
+            <p style={{ color: "var(--color-mist)", fontSize: 12, marginTop: 5 }}>
+              Events are received from the services through a dedicated RabbitMQ queue and WebSocket.
+            </p>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: props.connected ? "var(--color-teal)" : "var(--color-amber)" }}>
+            <span className="connection-dot" style={{ background: props.connected ? "var(--color-teal)" : "var(--color-amber)" }} />
+            {props.connected ? "Live event connection" : "Connecting"}
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))", gap: 10, marginTop: 20 }}>
+          {nodes.map((node, index) => {
+            const active = latest && (
+              latest.source.toLowerCase().includes(node.name.toLowerCase()) ||
+              latest.target.toLowerCase().includes(node.name.toLowerCase())
+            );
+            return (
+              <div key={node.name} style={{
+                border: `1px solid ${active ? "var(--color-violet)" : "rgba(255,255,255,0.09)"}`,
+                borderRadius: 12,
+                padding: 12,
+                background: active ? "rgba(139,92,246,0.12)" : "rgba(255,255,255,0.025)",
+                boxShadow: active ? "0 0 18px rgba(139,92,246,0.12)" : "none",
+                transition: "all 180ms ease"
+              }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                  <span style={{ width: 7, height: 7, borderRadius: 20, background: active ? "var(--color-violet)" : "var(--color-mist)" }} />
+                  <span style={{ fontSize: 12, fontWeight: 650 }}>{node.name}</span>
+                </div>
+                <div style={{ fontSize: 10, color: "var(--color-mist)", marginTop: 6 }}>{node.detail}</div>
+                {index < nodes.length - 1 && <div style={{ fontSize: 9, color: "var(--color-mist)", marginTop: 8 }}>SYSTEM COMPONENT</div>}
+              </div>
+            );
+          })}
+        </div>
+
+        {latest && (
+          <div style={{ marginTop: 16, padding: 13, borderRadius: 10, background: "rgba(139,92,246,0.09)", border: "1px solid rgba(139,92,246,0.25)" }}>
+            <div className="eyebrow">Latest event</div>
+            <div style={{ fontSize: 13, fontWeight: 650, marginTop: 5 }}>{latest.eventType.replaceAll("_", " ")}</div>
+            <div style={{ fontSize: 11, color: "var(--color-mist)", marginTop: 5 }}>
+              {latest.source} → {latest.target} · {latest.step}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="panel" style={{ padding: 18 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+          <div>
+            <div className="eyebrow">RabbitMQ / ordered event feed</div>
+            <h3 className="font-semibold mt-1">Execution timeline</h3>
+          </div>
+          <span style={{ fontSize: 11, color: "var(--color-mist)" }}>{events.length} events</span>
+        </div>
+
+        {events.length === 0 ? (
+          <div style={{ marginTop: 15, padding: 18, borderRadius: 10, background: "rgba(255,255,255,0.025)", color: "var(--color-mist)", fontSize: 12 }}>
+            No events for the selected transfer yet. Start a new transfer to see commands, service processing, replies, and compensation events appear here.
+          </div>
+        ) : (
+          <div style={{ display: "grid", gap: 9, marginTop: 15, maxHeight: 620, overflowY: "auto" }}>
+            {events.map((event, index) => (
+              <div key={`${event.sagaId}-${event.eventType}-${event.timestamp}-${index}`} style={{
+                display: "grid",
+                gridTemplateColumns: "minmax(125px, 1fr) minmax(130px, 1.2fr) auto",
+                gap: 10,
+                alignItems: "center",
+                padding: 12,
+                borderRadius: 10,
+                background: "rgba(255,255,255,0.025)",
+                border: "1px solid rgba(255,255,255,0.06)"
+              }}>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 650 }}>{event.eventType.replaceAll("_", " ")}</div>
+                  <div style={{ fontSize: 10, color: "var(--color-mist)", marginTop: 4 }}>{event.step}</div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 10 }}>{event.source} → {event.target}</div>
+                  <div style={{ fontSize: 9, color: "var(--color-mist)", marginTop: 4 }}>{event.queue}</div>
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ fontSize: 10, color: statusColor(event.status) }}>{event.status}</div>
+                  <div style={{ fontSize: 9, color: "var(--color-mist)", marginTop: 4 }}>
+                    {event.timestamp ? new Date(event.timestamp).toLocaleTimeString() : ""}
+                  </div>
+                </div>
+                {event.detail && <div style={{ gridColumn: "1 / -1", fontSize: 10, color: "var(--color-mist)" }}>{event.detail}</div>}
+                {event.accountId && <div style={{ gridColumn: "1 / -1", fontSize: 10, color: "var(--color-mist)" }}>
+                  Account: {event.accountId}
+                  {event.balanceBefore != null && event.balanceAfter != null
+                    ? ` · Balance ${event.balanceBefore} → ${event.balanceAfter}`
+                    : ""}
+                </div>}
+              </div>
+            )).reverse()}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
 function Overview(props: {
   list: SagaView[];
   selected: SagaView | null;
@@ -528,6 +719,8 @@ function Explorer(props: {
           index={playbackIndex}
           onIndexChange={setPlaybackIndex}
         />
+
+        <OrchestrationGraph saga={saga} playbackIndex={playbackIndex} />
 
         <section className="panel">
           <div className="panel-heading">
@@ -1182,6 +1375,143 @@ function GuidedPlayback({ saga, index, onIndexChange }: {
     </section>
   );
 }
+
+function OrchestrationGraph({ saga, playbackIndex }: {
+  saga: SagaView;
+  playbackIndex: number;
+}) {
+  const stages = buildPlaybackStages(saga);
+  const activeIndex = Math.min(playbackIndex, stages.length - 1);
+  const currentStage = stages[activeIndex];
+
+  function serviceStatus(service: string) {
+    const failedIndex = stages.findIndex(
+      stage => stage.service === service && stage.status === "failed"
+    );
+
+    if (failedIndex >= 0 && failedIndex <= activeIndex) return "FAILED";
+    if (currentStage.service === service) return "ACTIVE";
+    if (stages.slice(0, activeIndex).some(stage => stage.service === service)) {
+      return "VISITED";
+    }
+    return "IDLE";
+  }
+
+  function nodeStyle(status: string) {
+    const color =
+      status === "FAILED" ? "var(--color-rose)" : status === "ACTIVE" ? "var(--color-violet)" :
+      status === "VISITED" ? "var(--color-teal)" :
+      "var(--color-mist)";
+
+    return {
+      border: `1px solid ${status === "IDLE" ? "var(--color-edge)" : color}`,
+      background: status === "FAILED" ? "rgba(244, 63, 94, 0.10)" : status === "ACTIVE" ? "var(--color-panel2)" : "var(--color-ink)",
+      borderRadius: 12,
+      padding: 14,
+      minWidth: 0,
+      boxShadow: status === "FAILED" ? "0 0 16px rgba(244, 63, 94, 0.20)" : status === "ACTIVE" ? "0 0 16px rgba(139, 92, 246, 0.16)" : "none",
+      transition: "all 300ms ease"
+    } as const;
+  }
+
+  function ServiceNode({ name, role, status }: {
+    name: string;
+    role: string;
+    status: string;
+  }) {
+    const color =
+      status === "FAILED" ? "var(--color-rose)" : status === "ACTIVE" ? "var(--color-violet)" :
+      status === "VISITED" ? "var(--color-teal)" :
+      "var(--color-mist)";
+
+    return (
+      <div style={nodeStyle(status)}>
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-sm">{name}</span>
+          <span className="text-[9px] font-semibold" style={{ color }}>{status}</span>
+        </div>
+        <div className="text-[10px] mt-2" style={{ color: "var(--color-mist)" }}>{role}</div>
+      </div>
+    );
+  }
+
+  const orchestratorStatus = serviceStatus("Orchestrator");
+  const accountStatus = serviceStatus("Account Service");
+  const ledgerStatus = serviceStatus("Ledger Service");
+
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <div>
+          <div className="eyebrow">Execution visualization</div>
+          <div className="font-semibold mt-1">Orchestration graph</div>
+        </div>
+        <span className="status-pill" style={{ color: "var(--color-violet)" }}>
+          Playback · {activeIndex + 1}/{stages.length}
+        </span>
+      </div>
+
+      <div className="panel-body space-y-4">
+        <div className="text-xs text-center" style={{ color: "var(--color-mist)" }}>
+          Current activity: <span style={{ color: "var(--color-violet)" }}>{currentStage.title}</span>
+          {" · "}{currentStage.service}
+        </div>
+
+        <ServiceNode
+          name="Orchestrator"
+          role="Coordinates the Saga and tracks its state"
+          status={orchestratorStatus}
+        />
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="text-center">
+            <div className="text-xl" style={{ color: "var(--color-violet)" }}>↓</div>
+            <div className="text-[9px] mb-2" style={{ color: "var(--color-mist)" }}>Account operations</div>
+            <ServiceNode
+              name="Account Service"
+              role="Debit · Credit · Reverse · Refund"
+              status={accountStatus}
+            />
+          </div>
+          <div className="text-center">
+            <div className="text-xl" style={{ color: "var(--color-violet)" }}>↓</div>
+            <div className="text-[9px] mb-2" style={{ color: "var(--color-mist)" }}>Ledger operation</div>
+            <ServiceNode
+              name="Ledger Service"
+              role="Transfer record persistence"
+              status={ledgerStatus}
+            />
+          </div>
+        </div>
+
+        <div className="rounded-xl p-3 space-y-2" style={{ border: "1px dashed var(--color-edge)" }}>
+          <div className="eyebrow">Persistence infrastructure</div>
+          <div className="grid grid-cols-2 gap-3 items-center">
+            <div style={nodeStyle("IDLE")}>
+              <div className="font-semibold text-sm">RabbitMQ</div>
+              <div className="text-[10px] mt-1" style={{ color: "var(--color-mist)" }}>Message broker</div>
+            </div>
+            <div className="text-center">
+              <div className="text-xl" style={{ color: "var(--color-violet)" }}>→</div>
+              <div className="text-[9px]" style={{ color: "var(--color-mist)" }}>Observed connection</div>
+            </div>
+            <div style={nodeStyle("IDLE")}>
+              <div className="font-semibold text-sm">PostgreSQL</div>
+              <div className="text-[10px] mt-1" style={{ color: "var(--color-mist)" }}>Persistent data</div>
+            </div>
+          </div>
+        </div>
+
+        <p className="text-[10px] leading-relaxed" style={{ color: "var(--color-mist)" }}>
+          The highlighted service follows the guided playback position. This is a frontend
+          visualization reconstructed from Saga state, not a live network or message trace.
+          RabbitMQ is shown separately from the Orchestrator service paths.
+        </p>
+      </div>
+    </section>
+  );
+}
+
 function Inspector(props: {
   list: SagaView[];
   selected: SagaView | null;

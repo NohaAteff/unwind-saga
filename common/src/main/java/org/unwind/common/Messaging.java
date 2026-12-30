@@ -16,4 +16,6 @@ public final class Messaging {
     public static final String Q_ACCOUNT = "account.commands";
     public static final String Q_LEDGER = "ledger.commands";
     public static final String Q_REPLY = "orchestrator.replies";
+    public static final String RK_EXECUTION_EVENT = "execution.event";
+    public static final String Q_EXECUTION_EVENTS = "execution.events";
 }

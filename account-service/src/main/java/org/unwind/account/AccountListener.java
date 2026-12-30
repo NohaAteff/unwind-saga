@@ -162,6 +162,13 @@ public class AccountListener {
     private void processOnce(
             String sagaId, String operationType, Operation action) {
 
+        emitEvent(new org.unwind.common.event.ExecutionEvent(
+                sagaId, "COMMAND_CONSUMED", "RabbitMQ", "Account Service",
+                Messaging.Q_ACCOUNT, operationType, "RECEIVED",
+                "Account service consumed command",
+                null, null, null, null, null, null,
+                java.time.Instant.now().toString()));
+
         String operationKey = sagaId + ":" + operationType;
 
         ProcessedOperation existing =
@@ -187,8 +194,7 @@ public class AccountListener {
                 outcome.balanceAfter()
         ));
 
-        scheduleReply(sagaId, operationType,
-                outcome.success(), outcome.detail());
+        scheduleReply(sagaId, operationType, outcome);
     }
 
     private void scheduleReply(
@@ -207,6 +213,51 @@ public class AccountListener {
                                 new StepResult(sagaId, step, success, detail));
                     }
                 });
+    }
+
+    private void scheduleReply(
+            String sagaId, String step, OperationOutcome outcome) {
+
+        if (!TransactionSynchronizationManager.isSynchronizationActive())
+            throw new IllegalStateException("No active transaction");
+
+        TransactionSynchronizationManager.registerSynchronization(
+                new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        emitEvent(new org.unwind.common.event.ExecutionEvent(
+                                sagaId, "OPERATION_PROCESSED", "Account Service",
+                                "PostgreSQL", Messaging.Q_ACCOUNT, step,
+                                outcome.success() ? "SUCCESS" : "FAILED",
+                                outcome.detail(), outcome.accountId(),
+                                null, null, outcome.amount(),
+                                outcome.balanceBefore(), outcome.balanceAfter(),
+                                java.time.Instant.now().toString()));
+
+                        rabbit.convertAndSend(
+                                Messaging.EXCHANGE,
+                                Messaging.RK_REPLY,
+                                new StepResult(sagaId, step,
+                                        outcome.success(), outcome.detail()));
+
+                        emitEvent(new org.unwind.common.event.ExecutionEvent(
+                                sagaId, "REPLY_PUBLISHED", "Account Service",
+                                "Orchestrator", Messaging.Q_REPLY, step,
+                                "SENT", "Step result published",
+                                outcome.accountId(), null, null, outcome.amount(),
+                                outcome.balanceBefore(), outcome.balanceAfter(),
+                                java.time.Instant.now().toString()));
+                    }
+                });
+    }
+
+    private void emitEvent(org.unwind.common.event.ExecutionEvent event) {
+        try {
+            rabbit.convertAndSend(
+                    Messaging.EXCHANGE, Messaging.RK_EXECUTION_EVENT, event);
+        } catch (Exception ex) {
+            System.err.println("Could not publish execution event: " + ex.getMessage());
+        }
     }
 
     private record OperationOutcome(

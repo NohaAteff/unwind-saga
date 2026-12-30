@@ -30,6 +30,18 @@ public class RabbitConfig {
     }
 
     @Bean
+    public Queue executionEventsQueue() {
+        return QueueBuilder.durable(Messaging.Q_EXECUTION_EVENTS).build();
+    }
+
+    @Bean
+    public Binding bindExecutionEvents(
+            @org.springframework.beans.factory.annotation.Qualifier("executionEventsQueue") Queue queue,
+            TopicExchange exchange) {
+        return BindingBuilder.bind(queue).to(exchange).with(Messaging.RK_EXECUTION_EVENT);
+    }
+
+    @Bean
     public MessageConverter jsonConverter() {
         Jackson2JsonMessageConverter converter = new Jackson2JsonMessageConverter();
         DefaultJackson2JavaTypeMapper typeMapper = new DefaultJackson2JavaTypeMapper();
